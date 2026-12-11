@@ -339,10 +339,12 @@ async function figmaAction(action, args) {
     return { status: 'loading' };
   }
 
-  function findImportFileInput() {
+  function findImportFileInput(fileName) {
+    const extension = /\.[^.]+$/.exec(fileName)?.[0].toLowerCase();
     const inputs = Array.from(document.querySelectorAll('input[type="file"]:not([disabled])'));
     return (
-      inputs.find(inp => /(?:\.fig\b|\.jam\b|\.deck\b|\.sketch\b)/i.test(inp.accept || '')) ||
+      inputs.find(inp => inp.accept.toLowerCase().split(',').some(part => part.trim() === extension)) ||
+      inputs.find(inp => /(?:\.fig\b|\.jam\b|\.deck\b|\.make\b|\.sketch\b)/i.test(inp.accept)) ||
       inputs.find(inp => !inp.accept || inp.accept === '*/*') ||
       inputs[inputs.length - 1] ||
       null
@@ -371,7 +373,7 @@ async function figmaAction(action, args) {
     transfer.items.add(fileObj);
 
     // 1. 先检查 DOM 中是否已有现成的 <input type="file">
-    let input = findImportFileInput();
+    let input = findImportFileInput(fileName);
     if (input) {
       input.files = transfer.files;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -422,7 +424,7 @@ async function figmaAction(action, args) {
         await delay(550);
 
         if (!interceptedInput && !pickerIntercepted) {
-          input = findImportFileInput();
+          input = findImportFileInput(fileName);
           if (!input) {
             const modalBtn = findVisibleControl(
               '[role="dialog"] button, [role="dialog"] [role="button"], [role="dialog"] label, [class*="modal" i] button, [class*="modal" i] label',
@@ -431,7 +433,7 @@ async function figmaAction(action, args) {
             if (modalBtn && !modalBtn.disabled) {
               dispatchClick(modalBtn.el);
               await delay(550);
-              input = findImportFileInput();
+              input = findImportFileInput(fileName);
             }
           }
         }
@@ -447,7 +449,7 @@ async function figmaAction(action, args) {
       return 'file_picker_api';
     }
 
-    const finalInput = interceptedInput || input || findImportFileInput();
+    const finalInput = interceptedInput || input || findImportFileInput(fileName);
     if (finalInput) {
       finalInput.files = transfer.files;
       finalInput.dispatchEvent(new Event('input', { bubbles: true }));

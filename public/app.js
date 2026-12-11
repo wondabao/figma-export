@@ -709,7 +709,7 @@
         <div class="empty-box">
           ${ICONS.layers}
           <h3>${state.auth.authenticated ? '尚未扫描云端空间' : '欢迎使用 Figma Export'}</h3>
-          <p class="export-formats">支持 <code>.fig</code>、<code>.jam</code>、<code>.deck</code> 文件导出。</p>
+          <p class="export-formats">支持 <code>.fig</code>、<code>.jam</code>、<code>.deck</code>、<code>.make</code> 文件导出。</p>
           ${
             state.auth.authenticated
               ? `<button class="empty-scan-btn" data-empty-scan="1" type="button" ${state.isScanning || state.isExporting || state.isImporting ? 'disabled' : ''}>
@@ -896,7 +896,7 @@
         <div class="empty-box">
           ${ICONS.folder}
           <h3>拖拽设计文件或备份文件夹到这里</h3>
-          <p>支持 <code>.fig</code>、<code>.jam</code>、<code>.deck</code>、<code>.sketch</code> 文件与备份目录。</p>
+          <p>支持 <code>.fig</code>、<code>.jam</code>、<code>.deck</code>、<code>.make</code>、<code>.sketch</code> 文件与备份目录。</p>
           <div class="empty-import-actions">
             <button class="pill-btn" type="button" data-pick-import="files" ${state.isImporting ? 'disabled' : ''}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>

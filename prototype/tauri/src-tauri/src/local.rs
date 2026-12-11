@@ -12,6 +12,7 @@ use tauri_plugin_dialog::DialogExt;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 const MANIFEST: &str = "export-manifest.json";
 const SETTINGS: &str = "exporter-config.json";
+pub(crate) const IMPORT_EXTENSIONS: &[&str] = &["fig", "jam", "deck", "make", "sketch"];
 
 #[derive(Default)]
 pub struct LocalFiles {
@@ -53,7 +54,7 @@ fn name(path: &Path) -> String {
 fn collect_file(path: &Path, root: Option<&Path>, manifest: &HashMap<PathBuf, Value>, seen: &mut HashSet<PathBuf>, items: &mut Vec<Value>) {
     let Ok(file) = fs::canonicalize(path) else { return; };
     let ext = file.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if !matches!(ext.as_str(), "fig" | "jam" | "deck" | "sketch") || seen.contains(&file) { return; }
+    if !IMPORT_EXTENSIONS.contains(&ext.as_str()) || seen.contains(&file) { return; }
     let Ok(info) = fs::metadata(&file) else { return; };
     if !info.is_file() || info.len() == 0 { return; }
     seen.insert(file.clone());
@@ -159,7 +160,7 @@ pub async fn local_files(window: WebviewWindow, state: State<'_, LocalFiles>, ac
             let mut picker = host.dialog().file().set_parent(&window);
             if let Some(title) = options["title"].as_str() { picker = picker.set_title(title); }
             if let Ok(path) = absolute(&options["defaultPath"]) { picker = picker.set_directory(path); }
-            if !folder { picker = picker.add_filter("Figma & Sketch", &["fig", "jam", "deck", "sketch"]); }
+            if !folder { picker = picker.add_filter("Figma & Sketch", IMPORT_EXTENSIONS); }
             let selection = tauri::async_runtime::spawn_blocking(move || match (folder, multi) {
                 (true, true) => picker.blocking_pick_folders(),
                 (true, false) => picker.blocking_pick_folder().map(|item| vec![item]),

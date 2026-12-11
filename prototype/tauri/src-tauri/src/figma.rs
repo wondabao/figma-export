@@ -23,6 +23,8 @@ use tokio::{
     time::{sleep, timeout, Instant},
 };
 
+use crate::local::IMPORT_EXTENSIONS;
+
 const FIGMA_ORIGIN: &str = "https://www.figma.com";
 const FILES_PATH: &str = "/files";
 const LOGIN_PATH: &str = "/login";
@@ -778,7 +780,7 @@ impl FigmaBrowser {
             .and_then(|e| e.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "fig" | "jam" | "deck" | "sketch") {
+        if !IMPORT_EXTENSIONS.contains(&ext.as_str()) {
             return Err(format!("不支持导入的文件后缀: .{ext}"));
         }
 
@@ -914,7 +916,10 @@ impl FigmaBrowser {
                 if is_figma_origin(&cur_url) {
                     let segs: Vec<&str> = cur_url.path().trim_start_matches('/').split('/').collect();
                     if segs.len() >= 2
-                        && matches!(segs[0], "design" | "file" | "board" | "slides" | "site" | "buzz")
+                        && matches!(
+                            segs[0],
+                            "design" | "file" | "board" | "slides" | "make" | "site" | "buzz"
+                        )
                     {
                         let key = segs[1];
                         if !key.is_empty() && !existing_keys.contains(key) {
