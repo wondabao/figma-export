@@ -341,12 +341,15 @@ async function figmaAction(action, args) {
 
   function findImportFileInput(fileName) {
     const extension = /\.[^.]+$/.exec(fileName)?.[0].toLowerCase();
-    const inputs = Array.from(document.querySelectorAll('input[type="file"]:not([disabled])'));
+    const inputs = Array.from(document.querySelectorAll('input[type="file"]:not([disabled])'), input => ({
+      input,
+      acceptedTypes: input.accept.toLowerCase().split(',').map(type => type.trim()).filter(Boolean),
+    }));
     return (
-      inputs.find(inp => inp.accept.toLowerCase().split(',').some(part => part.trim() === extension)) ||
-      inputs.find(inp => /(?:\.fig\b|\.jam\b|\.deck\b|\.make\b|\.sketch\b)/i.test(inp.accept)) ||
-      inputs.find(inp => !inp.accept || inp.accept === '*/*') ||
-      inputs[inputs.length - 1] ||
+      inputs.find(({ acceptedTypes }) => acceptedTypes.includes(extension))?.input ||
+      inputs.find(({ acceptedTypes }) =>
+        acceptedTypes.length === 0 || acceptedTypes.includes('*/*') || acceptedTypes.includes('application/octet-stream')
+      )?.input ||
       null
     );
   }
