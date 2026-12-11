@@ -393,7 +393,7 @@ function createAppController({
       const found = await storage.collectLocalImportFiles(res.filePaths);
       const added = mergeIntoImportQueue(found);
       if (found.length === 0) {
-        addLog('warn', '所选文件夹下未找到 .fig / .jam / .deck / .sketch 文件');
+        addLog('warn', '所选文件夹下未找到 .fig / .jam / .deck / .make / .sketch 文件');
       } else {
         addLog('info', `从文件夹扫描并新增 ${added} 个待导入文件（当前队列共 ${importQueue.length} 个）`);
       }
@@ -446,7 +446,7 @@ function createAppController({
         throw new Error('当前已有导入或导出任务正在运行中');
       }
       if (importQueue.length === 0) {
-        throw new Error('请先添加要导入的本地 .fig / .jam / .deck 文件');
+        throw new Error('请先添加要导入的本地 .fig / .jam / .deck / .make / .sketch 文件');
       }
 
       const fileIds = Array.isArray(body.fileIds) ? body.fileIds : null;

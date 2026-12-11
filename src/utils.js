@@ -24,6 +24,8 @@ function getExtensionForEditorType(editorType) {
       return '.jam';
     case 'slides':
       return '.deck';
+    case 'figmake':
+      return '.make';
     case 'sites':
       return '.site';
     case 'buzz':
@@ -44,6 +46,8 @@ function getUrlPrefixForEditorType(editorType) {
       return 'board';
     case 'slides':
       return 'slides';
+    case 'figmake':
+      return 'make';
     case 'sites':
       return 'site';
     case 'buzz':
@@ -103,7 +107,7 @@ function parseTeamIdInput(input) {
   return null;
 }
 
-const IMPORTABLE_EXTENSIONS = new Set(['.fig', '.jam', '.deck', '.sketch']);
+const IMPORTABLE_EXTENSIONS = new Set(['.fig', '.jam', '.deck', '.make', '.sketch']);
 
 function isImportableFigmaFile(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;

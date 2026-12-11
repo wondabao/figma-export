@@ -339,12 +339,17 @@ async function figmaAction(action, args) {
     return { status: 'loading' };
   }
 
-  function findImportFileInput() {
-    const inputs = Array.from(document.querySelectorAll('input[type="file"]:not([disabled])'));
+  function findImportFileInput(fileName) {
+    const extension = /\.[^.]+$/.exec(fileName)?.[0].toLowerCase();
+    const inputs = Array.from(document.querySelectorAll('input[type="file"]:not([disabled])'), input => ({
+      input,
+      acceptedTypes: input.accept.toLowerCase().split(',').map(type => type.trim()).filter(Boolean),
+    }));
     return (
-      inputs.find(inp => /(?:\.fig\b|\.jam\b|\.deck\b|\.sketch\b)/i.test(inp.accept || '')) ||
-      inputs.find(inp => !inp.accept || inp.accept === '*/*') ||
-      inputs[inputs.length - 1] ||
+      inputs.find(({ acceptedTypes }) => acceptedTypes.includes(extension))?.input ||
+      inputs.find(({ acceptedTypes }) =>
+        acceptedTypes.length === 0 || acceptedTypes.includes('*/*') || acceptedTypes.includes('application/octet-stream')
+      )?.input ||
       null
     );
   }
@@ -371,7 +376,7 @@ async function figmaAction(action, args) {
     transfer.items.add(fileObj);
 
     // 1. 先检查 DOM 中是否已有现成的 <input type="file">
-    let input = findImportFileInput();
+    let input = findImportFileInput(fileName);
     if (input) {
       input.files = transfer.files;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -422,7 +427,7 @@ async function figmaAction(action, args) {
         await delay(550);
 
         if (!interceptedInput && !pickerIntercepted) {
-          input = findImportFileInput();
+          input = findImportFileInput(fileName);
           if (!input) {
             const modalBtn = findVisibleControl(
               '[role="dialog"] button, [role="dialog"] [role="button"], [role="dialog"] label, [class*="modal" i] button, [class*="modal" i] label',
@@ -431,7 +436,7 @@ async function figmaAction(action, args) {
             if (modalBtn && !modalBtn.disabled) {
               dispatchClick(modalBtn.el);
               await delay(550);
-              input = findImportFileInput();
+              input = findImportFileInput(fileName);
             }
           }
         }
@@ -447,7 +452,7 @@ async function figmaAction(action, args) {
       return 'file_picker_api';
     }
 
-    const finalInput = interceptedInput || input || findImportFileInput();
+    const finalInput = interceptedInput || input || findImportFileInput(fileName);
     if (finalInput) {
       finalInput.files = transfer.files;
       finalInput.dispatchEvent(new Event('input', { bubbles: true }));
