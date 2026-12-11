@@ -67,34 +67,66 @@ fn collect_file(path: &Path, root: Option<&Path>, manifest: &HashMap<PathBuf, Va
         [team, rest @ ..] => (team.clone(), rest.join(" - ")),
     };
     let record = manifest.get(&file);
+    let source_team_id = record.and_then(|value| value["teamId"].as_str());
+    let source_team = record.and_then(|value| value["teamName"].as_str())
+        .filter(|value| !value.trim().is_empty()).unwrap_or(&team);
     let file_name = name(path);
     let title = path.file_stem().and_then(|value| value.to_str()).unwrap_or("Untitled").trim();
     items.push(json!({
         "id": file, "localPath": file, "fileName": file_name,
         "title": record.and_then(|value| value["name"].as_str()).unwrap_or(title),
         "extension": format!(".{ext}"), "fileSize": info.len(),
-        "suggestedTeam": record.and_then(|value| value["teamName"].as_str()).unwrap_or(&team),
+        "suggestedTeam": source_team,
+        "suggestedTeamId": source_team_id,
+        "restoreToDrafts": source_team_id == Some("drafts") || (source_team_id.is_none() && source_team == "Drafts (个人草稿)"),
         "suggestedFolder": record.and_then(|value| value["folderName"].as_str()).filter(|value| !value.is_empty()).unwrap_or(if folder.is_empty() { "Imported" } else { &folder }),
         "status": "pending", "error": null,
     }));
 }
 
+fn read_backup_manifest(root: &Path) -> HashMap<PathBuf, Value> {
+    let Some(Value::Object(records)) = read_json(&root.join(MANIFEST)).map(|value| value["files"].clone()) else {
+        return HashMap::new();
+    };
+    let mut manifest = HashMap::new();
+    for record in records.into_values() {
+        let Some(stored_path) = record["localPath"].as_str() else { continue; };
+        let parts: Vec<_> = stored_path.rsplit(['/', '\\']).take(3).collect();
+        let [file, project, team] = parts.as_slice() else { continue; };
+        let invalid = parts.iter().any(|part| {
+            !matches!(Path::new(part).components().next(), Some(std::path::Component::Normal(_)))
+        });
+        if invalid {
+            continue;
+        }
+        // The team/project/file suffix is portable across backup locations and operating systems.
+        let relocated = root.join(team).join(project).join(file);
+        if let Ok(location) = fs::canonicalize(relocated) {
+            if location.starts_with(root) {
+                manifest.insert(location, record);
+            }
+        }
+    }
+    manifest
+}
+
 fn collect(paths: &[Value]) -> (HashSet<PathBuf>, Vec<Value>) {
     let mut seen = HashSet::new();
     let mut items = Vec::new();
+    let mut manifests = HashMap::new();
+    let empty_manifest = HashMap::new();
+    let mut paths: Vec<_> = paths.iter()
+        .filter_map(|path| fs::canonicalize(absolute(path).ok()?).ok()).collect();
+    paths.sort_by_key(|path| path.components().count());
     for path in paths {
-        let Ok(path) = absolute(path) else { continue; };
-        if !path.is_dir() {
-            collect_file(&path, None, &HashMap::new(), &mut seen, &mut items);
+        let folder = path.is_dir();
+        let start = if folder { &path } else { path.parent().unwrap_or(&path) };
+        let manifest = start.ancestors().find(|root| root.join(MANIFEST).is_file())
+            .map(|root| &*manifests.entry(root.to_path_buf()).or_insert_with(|| read_backup_manifest(root)))
+            .unwrap_or(&empty_manifest);
+        if !folder {
+            collect_file(&path, None, manifest, &mut seen, &mut items);
             continue;
-        }
-        let mut manifest = HashMap::new();
-        if let Some(Value::Object(records)) = read_json(&path.join(MANIFEST)).map(|value| value["files"].clone()) {
-            for record in records.into_values() {
-                if let Ok(location) = absolute(&record["localPath"]).and_then(|path| fs::canonicalize(path).map_err(error)) {
-                    manifest.insert(location, record);
-                }
-            }
         }
         let mut directories = vec![path.clone()];
         while let Some(directory) = directories.pop() {
@@ -107,7 +139,7 @@ fn collect(paths: &[Value]) -> (HashSet<PathBuf>, Vec<Value>) {
                 if kind.is_dir() {
                     directories.push(entry.path());
                 } else if kind.is_file() {
-                    collect_file(&entry.path(), Some(&path), &manifest, &mut seen, &mut items);
+                    collect_file(&entry.path(), Some(&path), manifest, &mut seen, &mut items);
                 }
             }
         }
@@ -177,5 +209,52 @@ pub async fn local_files(window: WebviewWindow, state: State<'_, LocalFiles>, ac
             Ok(json!(items))
         }
         _ => Err("未知的本地文件操作。".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collects_a_relocated_backup_and_preserves_its_original_destinations() {
+        let root = std::env::temp_dir().join(format!(
+            "figma-export-restore-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let project = root.join("Team_").join("Project_");
+        let path = project.join("Design.make");
+        let raw_project = root.join("Other").join("Marketing");
+        let draft_project = root.join("Drafts (个人草稿)").join("Drafts");
+        for directory in [&project, &raw_project, &draft_project] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        fs::write(&path, b"make").unwrap();
+        fs::write(raw_project.join("Board.jam"), b"jam").unwrap();
+        fs::write(draft_project.join("Draft.fig"), b"fig").unwrap();
+        write_json(&root.join(MANIFEST), &json!({ "files": { "key": {
+            "localPath": r"D:\old\backup\Team_\Project_\Design.make",
+            "name": "Original design",
+            "teamId": "123",
+            "teamName": "Team:",
+            "folderName": "Project:",
+        } } })).unwrap();
+
+        let (_, items) = collect(&[json!(path), json!(root)]);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(items.len(), 3);
+        let restored = items.iter().find(|item| item["fileName"] == "Design.make").unwrap();
+        assert_eq!(restored["title"], "Original design");
+        assert_eq!(restored["suggestedTeam"], "Team:");
+        assert_eq!(restored["suggestedTeamId"], "123");
+        assert_eq!(restored["suggestedFolder"], "Project:");
+        let board = items.iter().find(|item| item["fileName"] == "Board.jam").unwrap();
+        assert_eq!(board["suggestedTeam"], "Other");
+        assert_eq!(board["suggestedFolder"], "Marketing");
+        let draft = items.iter().find(|item| item["fileName"] == "Draft.fig").unwrap();
+        assert_eq!(draft["restoreToDrafts"], true);
     }
 }

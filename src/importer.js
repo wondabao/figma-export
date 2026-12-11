@@ -43,7 +43,7 @@ class FigmaImporter {
   /**
    * 批量导入本地文件列表到 Figma
    * targetConfig:
-   *   - mode: 'drafts' | 'folder' | 'structure'
+   *   - mode: 'drafts' | 'folder' | 'structure' | 'backup'
    *   - teamId?: string
    *   - teamName?: string
    *   - folderId?: string
@@ -52,6 +52,7 @@ class FigmaImporter {
   async importFiles({
     files,
     targetConfig,
+    extraTeamIds = [],
     skipExisting = true,
     silentImport = true,
     timeoutSec = 240,
@@ -104,7 +105,35 @@ class FigmaImporter {
     this.onProgress({ type: 'import_start', stats });
 
     const folderStateCache = new Map();
-    let teamFoldersCache = null;
+    const teamFoldersCache = new Map();
+    const backupTeamCache = new Map();
+    let backupTeams;
+
+    const resolveBackupTeam = async (file) => {
+      const name = file.suggestedTeam?.trim();
+      if (!name) {
+        throw new Error('无法识别备份中的团队，请选择包含「团队 / 项目 / 文件」的备份目录');
+      }
+      const normalizedName = name.toLowerCase();
+      const cacheKey = JSON.stringify([normalizedName, file.suggestedTeamId || null]);
+      if (!backupTeamCache.has(cacheKey)) {
+        const team = (async () => {
+          backupTeams ??= await this.scanner.discoverTeams(auth, extraTeamIds);
+          const matching = backupTeams.filter((item) => item.name.trim().toLowerCase() === normalizedName);
+          const original = matching.find((item) => item.id === file.suggestedTeamId);
+          if (original) return original;
+          if (matching.length === 1) return matching[0];
+          if (matching.length > 1) {
+            throw new Error(`发现多个同名团队「${name}」，请在导入设置中指定目标团队`);
+          }
+          const created = await this.scanner.createTeam(name, extraTeamIds, { silent: silentImport });
+          if (!backupTeams.some((item) => item.id === created.id)) backupTeams.push(created);
+          return created;
+        })();
+        backupTeamCache.set(cacheKey, team);
+      }
+      return backupTeamCache.get(cacheKey);
+    };
 
     const getFolderState = async (dest) => {
       const cacheKey = dest.isDrafts ? `drafts:${dest.folderId || 'default'}` : `folder:${dest.folderId}`;
@@ -132,7 +161,7 @@ class FigmaImporter {
     };
 
     const resolveDestinationForFile = async (file) => {
-      if (mode === 'drafts') {
+      if (mode === 'drafts' || (mode === 'backup' && file.restoreToDrafts)) {
         return {
           isDrafts: true,
           teamId: null,
@@ -152,23 +181,28 @@ class FigmaImporter {
         };
       }
 
-      const desiredFolderName = (file.suggestedFolder || 'Imported').trim();
-      if (!teamFoldersCache) {
-        teamFoldersCache = await this.scanner.fetchTeamFolders(targetConfig.teamId);
+      const team = mode === 'backup'
+        ? await resolveBackupTeam(file)
+        : { id: String(targetConfig.teamId), name: targetConfig.teamName || '目标团队' };
+      const desiredFolderName = file.suggestedFolder?.trim() || 'Imported';
+      const folderLookup = { requireComplete: mode === 'backup' };
+      if (!teamFoldersCache.has(team.id)) {
+        teamFoldersCache.set(team.id, await this.scanner.fetchTeamFolders(team.id, folderLookup));
       }
+      const folders = teamFoldersCache.get(team.id);
 
-      let matched = teamFoldersCache.find(
+      let matched = folders.find(
         (f) => f.name.trim().toLowerCase() === desiredFolderName.toLowerCase()
       );
       if (!matched) {
-        matched = await this.scanner.createFolder(targetConfig.teamId, desiredFolderName);
-        teamFoldersCache.push(matched);
+        matched = await this.scanner.createFolder(team.id, desiredFolderName, folderLookup);
+        folders.push(matched);
       }
 
       return {
         isDrafts: false,
-        teamId: String(targetConfig.teamId),
-        teamName: targetConfig.teamName || '目标团队',
+        teamId: team.id,
+        teamName: team.name,
         folderId: String(matched.id),
         folderName: matched.name,
       };

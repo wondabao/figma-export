@@ -2,6 +2,7 @@ const {
   computeDuplicateNameKeys,
   buildTargetFilePath,
   getExtensionForEditorType,
+  sleep,
 } = require('./utils');
 
 function responseList(data, ...keys) {
@@ -103,7 +104,7 @@ class FigmaScanner {
   /**
    * 获取指定 Team 下的全部文件夹（Projects）
    */
-  async fetchTeamFolders(teamId) {
+  async fetchTeamFolders(teamId, { requireComplete = false } = {}) {
     const teamPath = `/api/teams/${encodeURIComponent(teamId)}`;
     const endpoints = [
       `${teamPath}/folders`,
@@ -126,11 +127,13 @@ class FigmaScanner {
       }
       failures.push(describeFailure(res));
     }
-    this.onLog('warn', `无法读取团队 ${teamId} 的文件夹列表（${failures.join(' / ')}）`);
+    const message = `无法读取团队 ${teamId} 的文件夹列表（${failures.join(' / ')}）`;
+    if (requireComplete) throw new Error(message);
+    this.onLog('warn', message);
     return [];
   }
 
-  async discoverTeams(auth, extraTeamIds) {
+  async discoverTeams(auth, extraTeamIds, { requireComplete = false } = {}) {
     const teams = new Map();
     const orgs = new Map();
     const planDraftFolders = new Map(); // folderId -> planName
@@ -182,12 +185,18 @@ class FigmaScanner {
       this.onLog('warn', `无法读取当前账号的团队列表（${describeFailure(memberships)}）`);
     }
     for (const team of memberTeams || []) addTeam(team);
+    if (requireComplete && !planTeams && !planRecords && !memberTeams) {
+      throw new Error('无法确认当前账号的团队列表，请刷新团队后重试');
+    }
 
     for (const org of orgs.values()) {
       this.onLog('info', `发现组织「${org.name || org.id}」，正在拉取组织内团队...`);
       const res = await this.browser.fetchFigmaJson(`/api/orgs/${encodeURIComponent(org.id)}/teams`);
       const list = res.ok ? responseList(res.data, 'teams') : null;
       if (!list) {
+        if (requireComplete) {
+          throw new Error(`无法确认组织「${org.name || org.id}」的团队列表，请刷新团队后重试`);
+        }
         this.onLog('warn', `无法读取组织「${org.name || org.id}」的团队列表（${describeFailure(res)}）`);
       }
       for (const team of list || []) addTeam(team, org);
@@ -201,11 +210,40 @@ class FigmaScanner {
       const id = String(rawId).trim();
       if (!id || teams.has(id)) continue;
       const res = await this.browser.fetchFigmaJson(`/api/teams/${encodeURIComponent(id)}`);
+      if (requireComplete && !res.ok) {
+        throw new Error(`无法确认手动添加的团队 ${id}，请刷新团队后重试`);
+      }
       addTeam({ id, name: res.ok ? res.data?.meta?.name : null, manual: true });
     }
 
     this.lastPlanDraftFolders = planDraftFolders;
     return Array.from(teams.values());
+  }
+
+  async createTeam(name, extraTeamIds, options) {
+    const lookup = async () => {
+      const auth = await this.browser.checkAuthStatus();
+      if (!auth.authenticated) throw new Error('请重新登录 Figma');
+      const teams = await this.discoverTeams(auth, extraTeamIds, { requireComplete: true });
+      const matches = teams.filter((team) => team.name.trim().toLowerCase() === name.toLowerCase());
+      if (matches.length > 1) throw new Error(`发现多个同名团队「${name}」，请指定目标团队`);
+      return matches[0];
+    };
+
+    const existing = await lookup();
+    if (existing) return existing;
+
+    this.onLog('info', `正在 Figma 中创建团队「${name}」`);
+    await this.browser.createStarterTeam(name, options);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const created = await lookup();
+      if (created) {
+        this.onLog('success', `已创建团队「${created.name}」`);
+        return created;
+      }
+      if (attempt < 2) await sleep(1000);
+    }
+    throw new Error(`Figma 团队列表中尚未出现「${name}」，请刷新团队后重试`);
   }
 
   /**
@@ -426,14 +464,14 @@ class FigmaScanner {
   /**
    * 在指定团队下新建文件夹（Project），用于按本地目录结构导入时自动创建同名文件夹
    */
-  async createFolder(teamId, folderName) {
+  async createFolder(teamId, folderName, options) {
     const cleanName = String(folderName || '').trim();
     if (!teamId || !cleanName) {
       throw new Error('团队 ID 和文件夹名称不能为空');
     }
 
     // 先检查是否已经存在同名文件夹（忽略大小写）
-    const existing = await this.fetchTeamFolders(teamId);
+    const existing = await this.fetchTeamFolders(teamId, options);
     const matched = existing.find(
       (f) => f.name.trim().toLowerCase() === cleanName.toLowerCase()
     );
@@ -462,10 +500,11 @@ class FigmaScanner {
         }
       }
       lastErr = res.data?.message || res.data?.error || (res.status ? `HTTP ${res.status}` : res.error || '');
+      if (options?.requireComplete && ![400, 404, 405, 422].includes(res.status)) break;
     }
 
     // 再次拉取文件夹列表确认是否已创建成功
-    const refreshed = await this.fetchTeamFolders(teamId);
+    const refreshed = await this.fetchTeamFolders(teamId, options);
     const afterMatch = refreshed.find(
       (f) => f.name.trim().toLowerCase() === cleanName.toLowerCase()
     );

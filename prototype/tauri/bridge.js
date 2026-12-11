@@ -121,6 +121,10 @@ class SystemFigmaBrowser {
     return nativeBrowser('discover_teams');
   }
 
+  createStarterTeam(name, { silent = true } = {}) {
+    return nativeBrowser('create_starter_team', { name, silent });
+  }
+
   async openLoginWindow() {
     const current = await this.checkAuthStatus();
     if (current.authenticated) {

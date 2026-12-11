@@ -294,8 +294,11 @@
               <option value="drafts">个人草稿箱 (Drafts)</option>
               <option value="folder">指定团队与文件夹</option>
               <option value="structure">按本地目录自动建文件夹还原</option>
+              <option value="backup">按备份目录还原团队与项目</option>
             </select>
           </div>
+
+          <p class="setting-caption hidden" id="importBackupHint">请选择包含「团队 / 项目 / 文件」的备份目录。应用会复用同名团队与项目，并在 Figma 允许时创建缺少的团队与项目。</p>
 
           <div class="setting-block hidden" id="importTeamField">
             <div class="setting-caption">目标团队</div>

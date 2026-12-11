@@ -128,6 +128,7 @@
     importSettingsCard: document.getElementById('importSettingsCard'),
     btnRefreshTargets: document.getElementById('btnRefreshTargets'),
     importTargetMode: document.getElementById('importTargetMode'),
+    importBackupHint: document.getElementById('importBackupHint'),
     importTeamField: document.getElementById('importTeamField'),
     importTeamSelect: document.getElementById('importTeamSelect'),
     importFolderField: document.getElementById('importFolderField'),
@@ -540,7 +541,7 @@
       state.auth.authenticated &&
       !state.importTargets &&
       !state.isLoadingTargets &&
-      el.importTargetMode.value !== 'drafts'
+      ['folder', 'structure'].includes(el.importTargetMode.value)
     ) {
       refreshImportTargets(true);
     }
@@ -584,8 +585,10 @@
 
       const groupCounts = new Map();
       for (const item of state.importQueue) {
-        const g = item.suggestedFolder || 'Imported';
-        groupCounts.set(g, (groupCounts.get(g) || 0) + 1);
+        const { key, label } = importGroup(item);
+        const group = groupCounts.get(key) || { label, count: 0 };
+        group.count += 1;
+        groupCounts.set(key, group);
       }
 
       const navItems = [
@@ -595,11 +598,11 @@
         </button>`,
       ];
 
-      for (const [gName, count] of groupCounts.entries()) {
+      for (const [gName, { label, count }] of groupCounts.entries()) {
         const isActive = state.activeImportGroupFilter === gName;
         navItems.push(`
-          <button class="nav-item ${isActive ? 'active' : ''}" data-imp-nav="${escapeHtml(gName)}" type="button" title="${escapeHtml(gName)}">
-            <span class="nav-item-left">${ICONS.folder}<span class="nav-item-label">${escapeHtml(gName)}</span></span>
+          <button class="nav-item ${isActive ? 'active' : ''}" data-imp-nav="${escapeHtml(gName)}" type="button" title="${escapeHtml(label)}">
+            <span class="nav-item-left">${ICONS.folder}<span class="nav-item-label">${escapeHtml(label)}</span></span>
             <span class="nav-count">${count}</span>
           </button>
         `);
@@ -824,6 +827,15 @@
   }
 
   // ==================== 批量导入树形表格 ====================
+  function importGroup(item) {
+    const team = item.suggestedTeam || '';
+    const folder = item.suggestedFolder || 'Imported';
+    return {
+      key: JSON.stringify([team, folder]),
+      label: team ? `${team} / ${folder}` : folder,
+    };
+  }
+
   function getFilteredImportFiles() {
     const q = el.importSearchInput.value.trim().toLowerCase();
     const extF = el.importExtFilter.value;
@@ -833,15 +845,15 @@
     el.importFilterDot.classList.toggle('hidden', extF === 'all' && statusF === 'all');
 
     return state.importQueue.filter((item) => {
-      const gName = item.suggestedFolder || 'Imported';
+      const group = importGroup(item);
       if (gFilter === '__failed__' && item.status !== 'failed') return false;
-      if (gFilter !== '__all__' && gFilter !== '__failed__' && gName !== gFilter) return false;
+      if (gFilter !== '__all__' && gFilter !== '__failed__' && group.key !== gFilter) return false;
       if (extF !== 'all' && item.extension !== extF) return false;
       if (statusF === 'pending' && item.status !== 'pending') return false;
       if (statusF === 'imported' && item.status !== 'imported' && item.status !== 'skipped') return false;
       if (statusF === 'failed' && item.status !== 'failed') return false;
       if (q) {
-        const hay = `${gName} ${item.fileName} ${item.localPath}`.toLowerCase();
+        const hay = `${group.label} ${item.fileName} ${item.localPath}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -922,13 +934,13 @@
 
     const groupsMap = new Map();
     for (const item of visibleList) {
-      const g = item.suggestedFolder || 'Imported';
-      if (!groupsMap.has(g)) groupsMap.set(g, []);
-      groupsMap.get(g).push(item);
+      const { key, label } = importGroup(item);
+      if (!groupsMap.has(key)) groupsMap.set(key, { label, items: [] });
+      groupsMap.get(key).items.push(item);
     }
 
     const rows = [];
-    for (const [gName, items] of groupsMap.entries()) {
+    for (const [gName, { label, items }] of groupsMap.entries()) {
       const collapsed = state.collapsedImportGroups.has(gName);
       const selCount = items.filter((i) => state.selectedImportIds.has(i.id)).length;
       const gChecked = selCount === items.length;
@@ -942,7 +954,7 @@
           <div class="name-cell indent-team" data-toggle-imp-group="${escapeHtml(gName)}" style="cursor:pointer;">
             <button class="disclosure-btn ${collapsed ? 'collapsed' : ''}" type="button">${ICONS.triangle}</button>
             <span class="row-icon">${ICONS.folder}</span>
-            <span class="row-title strong">${escapeHtml(gName)}</span>
+            <span class="row-title strong">${escapeHtml(label)}</span>
           </div>
           <div class="format-cell">—</div>
           <div class="status-cell">${items.length} 个文件</div>
@@ -1086,8 +1098,9 @@
 
   function renderImportTargetsVisibility() {
     const mode = el.importTargetMode.value;
-    el.importTeamField.classList.toggle('hidden', mode === 'drafts');
+    el.importTeamField.classList.toggle('hidden', !['folder', 'structure'].includes(mode));
     el.importFolderField.classList.toggle('hidden', mode !== 'folder');
+    el.importBackupHint.classList.toggle('hidden', mode !== 'backup');
   }
 
   function populateImportTeamsSelect() {
@@ -1398,6 +1411,10 @@
   function applyUpdatedImportQueue(newQueue, autoSelectNew = true) {
     const prevIds = new Set(state.importQueue.map((i) => i.id));
     state.importQueue = Array.isArray(newQueue) ? newQueue : [];
+    const filter = state.activeImportGroupFilter;
+    if (filter !== '__failed__' && !state.importQueue.some((item) => importGroup(item).key === filter)) {
+      state.activeImportGroupFilter = '__all__';
+    }
     if (autoSelectNew) {
       for (const item of state.importQueue) {
         if (!prevIds.has(item.id)) state.selectedImportIds.add(item.id);
@@ -1529,7 +1546,7 @@
       e.stopPropagation();
       const gName = groupCb.getAttribute('data-imp-group');
       for (const item of getFilteredImportFiles()) {
-        if ((item.suggestedFolder || 'Imported') !== gName) continue;
+        if (importGroup(item).key !== gName) continue;
         if (groupCb.checked) state.selectedImportIds.add(item.id);
         else state.selectedImportIds.delete(item.id);
       }
@@ -1551,7 +1568,7 @@
   el.importTargetMode.addEventListener('change', () => {
     renderImportTargetsVisibility();
     saveSettings();
-    if (el.importTargetMode.value !== 'drafts' && !state.importTargets && state.auth.authenticated) {
+    if (['folder', 'structure'].includes(el.importTargetMode.value) && !state.importTargets && state.auth.authenticated) {
       refreshImportTargets(true);
     }
   });
@@ -1622,6 +1639,7 @@
   function buildTargetConfigFromUI() {
     const mode = el.importTargetMode.value;
     if (mode === 'drafts') return { mode: 'drafts' };
+    if (mode === 'backup') return { mode };
 
     const teams = (state.importTargets && state.importTargets.teams) || [];
     const teamId = el.importTeamSelect.value;

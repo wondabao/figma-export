@@ -621,6 +621,72 @@ impl FigmaBrowser {
             .unwrap_or_else(|_| json!([])))
     }
 
+    async fn handle_create_starter_team(&self, app: &AppHandle, args: Value) -> Result<Value, String> {
+        let mut work = self.work.lock().await;
+        let name = args["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or("团队名称不能为空。")?;
+        let (view, just_created) = self.remote(app)?;
+        ensure_figma_api_page(&view, &mut work, just_created).await?;
+        let mut setup_url = Url::parse(&format!("{FIGMA_ORIGIN}/files/create-team")).map_err(display_error)?;
+        if let Some(fuid) = &work.last_fuid {
+            setup_url.query_pairs_mut().append_pair("fuid", fuid);
+        }
+        let was_visible = view.is_visible().unwrap_or(false);
+        let silent = args["silent"].as_bool().unwrap_or(true);
+        view.navigate(setup_url).map_err(display_error)?;
+        if !silent && !was_visible {
+            let _ = view.show();
+        }
+
+        let result = async {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            let mut entered_setup = false;
+            let mut selected_starter_at = None;
+            let mut step = String::from("start");
+            while Instant::now() < deadline {
+                sleep(Duration::from_millis(380)).await;
+                let Ok(url) = view.url() else { continue };
+                if !is_figma_origin(&url) || is_auth_flow_route(url.path()) {
+                    return Err("Figma 建立团队需要重新登录。".to_owned());
+                }
+                entered_setup |= matches_route(url.path(), "/files/create-team");
+                if !entered_setup { continue; }
+                if let Some(selected_at) = selected_starter_at {
+                    if current_team(url.path()).is_some()
+                        || Instant::now().duration_since(selected_at) >= Duration::from_secs(5)
+                    {
+                        return Ok(json!({ "submitted": true }));
+                    }
+                }
+                let response = call::<Value>(
+                    &view, "advanceTeamSetup", json!({ "name": name, "step": step }),
+                    Duration::from_secs(2),
+                ).await;
+                let Ok(response) = response else { continue };
+                if let Some(error) = response["error"].as_str() {
+                    return Err(format!("Figma 无法创建团队「{name}」：{error}"));
+                }
+                if let Some(next) = response["step"].as_str() {
+                    if next != step {
+                        step = next.to_owned();
+                        if matches!(next, "starter" | "confirmed") {
+                            selected_starter_at = Some(Instant::now());
+                        }
+                    }
+                }
+            }
+            Err(format!("Figma 未提供可自动完成的 Starter 建队流程。请在 Figma 创建团队「{name}」后重试。"))
+        }.await;
+
+        if !silent && !was_visible {
+            let _ = view.hide();
+        }
+        result
+    }
+
     async fn handle_download(&self, app: &AppHandle, args: Value) -> Result<Value, String> {
         let work = self.work.lock().await;
         let editor_url_str = args["editorUrl"].as_str().ok_or("缺少文件编辑器链接。")?;
@@ -1036,6 +1102,7 @@ pub async fn figma_browser(
         "logout" => state.handle_logout(app).await,
         "request" => state.handle_request(app, args).await,
         "discover_teams" => state.handle_discover_teams(app).await,
+        "create_starter_team" => state.handle_create_starter_team(app, args).await,
         "download" => state.handle_download(app, args).await,
         "upload" => state.handle_upload(app, args).await,
         _ => Err(format!("未知的浏览器操作: {action}")),

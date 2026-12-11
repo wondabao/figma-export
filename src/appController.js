@@ -66,10 +66,18 @@ function createAppController({
     const existingMap = new Map(importQueue.map((item) => [item.id, item]));
     let added = 0;
     for (const item of newItems) {
-      if (!existingMap.has(item.id)) {
+      const existing = existingMap.get(item.id);
+      if (!existing) {
         importQueue.push(item);
         existingMap.set(item.id, item);
         added += 1;
+      } else if ((!existing.suggestedTeamId && item.suggestedTeamId)
+          || (!existing.suggestedTeam && item.suggestedTeam)) {
+        existing.title = item.title;
+        existing.suggestedTeam = item.suggestedTeam;
+        existing.suggestedTeamId = item.suggestedTeamId;
+        existing.suggestedFolder = item.suggestedFolder;
+        existing.restoreToDrafts = item.restoreToDrafts;
       }
     }
     return added;
@@ -467,8 +475,10 @@ function createAppController({
         typeof body.timeoutSec === 'number' ? body.timeoutSec : config.importTimeoutSec;
 
       config.importTargetMode = targetConfig.mode || 'drafts';
-      config.importTeamId = targetConfig.teamId || '';
-      config.importFolderId = targetConfig.folderId || '';
+      if (targetConfig.mode !== 'backup') {
+        config.importTeamId = targetConfig.teamId || '';
+        config.importFolderId = targetConfig.folderId || '';
+      }
       config.importSkipExisting = skipExisting;
       config.importSilent = silentImport;
       config.importTimeoutSec = timeoutSec;
@@ -484,6 +494,7 @@ function createAppController({
         .importFiles({
           files: selectedFiles,
           targetConfig,
+          extraTeamIds: config.extraTeamIds,
           skipExisting,
           silentImport,
           timeoutSec,

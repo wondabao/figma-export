@@ -120,9 +120,9 @@ async function figmaAction(action, args) {
     return found;
   }
 
-  function findVisibleControl(selector, labelRegex) {
+  function findVisibleControl(selector, labelRegex, root = document) {
     let disabledMatch = null;
-    for (const el of document.querySelectorAll(selector)) {
+    for (const el of root.querySelectorAll(selector)) {
       if (el.closest('[hidden], [aria-hidden="true"], [inert], [data-fpl-hidden="true"]')) continue;
       if (getComputedStyle(el).visibility !== 'visible') continue;
       const rect = el.getBoundingClientRect();
@@ -175,6 +175,63 @@ async function figmaAction(action, args) {
     el.dispatchEvent(new PointerEvent('pointerup', { ...opts, pointerType: 'mouse', isPrimary: true }));
     el.dispatchEvent(new MouseEvent('mouseup', opts));
     el.click();
+  }
+
+  async function advanceTeamSetup({ name, step }) {
+    const control = 'button, [role="button"], a';
+    const createLabel = /^(?:Create (?:a )?(?:new )?team|创建(?:新)?团队|建立(?:新)?團隊)$/i;
+    const freeLabel = /^(?:Choose Starter|Choose Starter plan|Continue with Starter|选择 Starter(?: 方案)?|選擇 Starter(?: 方案)?)$/i;
+    // Return the completed step before a click can replace the current document.
+    const click = (button, next) => {
+      setTimeout(() => dispatchClick(button.el), 350);
+      return { step: next };
+    };
+
+    const notices = [...document.querySelectorAll('[role="alert"], [aria-live="assertive"]')]
+      .map((node) => node.innerText?.trim()).filter(Boolean);
+    if (notices.length) return { error: notices.join(' ').slice(0, 300) };
+
+    if (step === 'start' || step === 'opened') {
+      const nameInputs = [...document.querySelectorAll('input:not([type]), input[type="text"]')]
+        .filter((input) => !input.disabled && !input.readOnly
+          && input.getBoundingClientRect().width > 0
+          && !input.closest('[hidden], [aria-hidden="true"], [inert]'));
+      const nameInput = nameInputs.find((input) => /team.?name|团队名|團隊名/i.test(
+        [input.name, input.placeholder, input.getAttribute('aria-label'), ...Array.from(input.labels || [], (label) => label.textContent)].join(' ')
+      )) || (nameInputs.length === 1 && /(?:name your team|为团队命名|為團隊命名)/i.test(document.body.innerText) ? nameInputs[0] : null);
+      if (nameInput) {
+        if (nameInput.value !== name) {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(nameInput, name);
+          nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+          nameInput.dispatchEvent(new Event('change', { bubbles: true }));
+          await delay(80);
+        }
+        const scoped = nameInput.closest('form, [role="dialog"]') || document;
+        const next = findVisibleControl(control, createLabel, scoped);
+        if (next && !next.disabled) return click(next, 'named');
+      } else if (step === 'start' && /\/files\/create-team\/?$/.test(location.pathname)) {
+        const open = findVisibleControl('[role="dialog"] button, [role="dialog"] [role="button"]', createLabel);
+        if (open && !open.disabled) return click(open, 'opened');
+      }
+    }
+
+    if (step === 'named') {
+      const skip = findVisibleControl(control, /^(?:Skip for now|暂时跳过|先跳过|略過|暫時略過)$/i);
+      if (skip && !skip.disabled) return click(skip, 'skipped');
+    }
+    if (step === 'named' || step === 'skipped') {
+      const starter = findVisibleControl(control, freeLabel);
+      if (starter) {
+        return starter.disabled
+          ? { error: '当前账号无法选择免费 Starter 方案，请在 Figma 建好团队后重试。' }
+          : click(starter, 'starter');
+      }
+    }
+    if (step === 'starter') {
+      const confirm = findVisibleControl('[role="dialog"] button', /^(?:Continue with Starter|Confirm Starter|使用 Starter 继续|確認 Starter)$/i);
+      if (confirm && !confirm.disabled) return click(confirm, 'confirmed');
+    }
+    return { step };
   }
 
   function editorState() {
@@ -586,6 +643,8 @@ async function figmaAction(action, args) {
       });
     case 'discoverTeams':
       return discoverTeams();
+    case 'advanceTeamSetup':
+      return advanceTeamSetup(args);
     case 'editorState':
       return editorState();
     case 'triggerExport':
