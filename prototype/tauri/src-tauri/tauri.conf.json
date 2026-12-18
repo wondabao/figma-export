@@ -1,6 +1,6 @@
 {
   "productName": "Figma Export",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "identifier": "io.github.wondabao.figma-export",
   "build": {
     "beforeBuildCommand": "node stage-ui.cjs",
