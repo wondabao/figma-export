@@ -22,8 +22,35 @@ if (rustTarget) {
   cliArgs.push('--target', rustTarget);
 }
 
+const buildEnv = { ...process.env };
+for (const key of [
+  'APPLE_CERTIFICATE',
+  'APPLE_CERTIFICATE_PASSWORD',
+  'APPLE_SIGNING_IDENTITY',
+  'APPLE_API_KEY',
+  'APPLE_API_ISSUER',
+  'APPLE_API_KEY_PATH',
+  'APPLE_ID',
+  'APPLE_PASSWORD',
+  'APPLE_TEAM_ID',
+]) {
+  if (typeof buildEnv[key] === 'string' && buildEnv[key].trim() === '') {
+    delete buildEnv[key];
+  }
+}
+if (isMac && !buildEnv.APPLE_SIGNING_IDENTITY && !buildEnv.APPLE_CERTIFICATE) {
+  buildEnv.APPLE_SIGNING_IDENTITY = '-';
+  delete buildEnv.APPLE_API_KEY;
+  delete buildEnv.APPLE_API_ISSUER;
+  delete buildEnv.APPLE_API_KEY_PATH;
+  delete buildEnv.APPLE_ID;
+  delete buildEnv.APPLE_PASSWORD;
+  delete buildEnv.APPLE_TEAM_ID;
+}
+
 const res = spawnSync(process.execPath, cliArgs, {
   cwd: tauriRoot,
+  env: buildEnv,
   stdio: 'inherit',
 });
 if (res.status !== 0) {

@@ -65,16 +65,184 @@ jobs:
             }
           "
 
-      - name: Build Tauri installer
-        run: node prototype/tauri/build-release.cjs --target ${{ matrix.rust_target }}
-
-      - name: Verify macOS disk image
+      - name: Setup macOS code signing & notarization
         if: matrix.platform == 'mac'
         shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          set -euo pipefail
+
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            if [ "${{ github.ref_type }}" = "tag" ]; then
+              echo "::error::Missing APPLE_CERTIFICATE secret for macOS release signing."
+              exit 1
+            fi
+            echo "::warning::APPLE_CERTIFICATE secret not set; falling back to ad-hoc macOS signing."
+            echo "MACOS_SIGNING_ENABLED=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          if [ -z "$APPLE_CERTIFICATE_PASSWORD" ]; then
+            echo "::error::Missing APPLE_CERTIFICATE_PASSWORD secret."
+            exit 1
+          fi
+
+          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+            NOTARY_MODE="api-key"
+          elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            NOTARY_MODE="apple-id"
+          else
+            echo "::error::Missing macOS notarization secrets. Configure either (APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8) or (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID)."
+            exit 1
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          CERT_PATH="$RUNNER_TEMP/certificate.p12"
+
+          printf '%s' "$APPLE_CERTIFICATE" | tr -d '[:space:]' | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+
+          if ! security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep -q "Developer ID Application:"; then
+            curl -fsSL --retry 3 --connect-timeout 15 \
+              https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer \
+              -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+            security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN_PATH" -A
+          fi
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r line; do
+            kc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/')"
+            if [ -n "$kc" ]; then
+              EXISTING_KEYCHAINS+=("$kc")
+            fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          IDENTITY="$APPLE_SIGNING_IDENTITY"
+          if [ -z "$IDENTITY" ]; then
+            IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
+          fi
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No valid 'Developer ID Application' signing identity found in imported certificate."
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH" || true
+            exit 1
+          fi
+
+          if [ "$NOTARY_MODE" = "api-key" ]; then
+            API_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+            if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+              printf '%s\n' "$APPLE_API_KEY_P8" > "$API_KEY_PATH"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | tr -d '[:space:]' | base64 --decode > "$API_KEY_PATH"
+            fi
+            chmod 600 "$API_KEY_PATH"
+            echo "APPLE_API_KEY_PATH=$API_KEY_PATH" >> "$GITHUB_ENV"
+          fi
+
+          echo "MACOS_SIGNING_ENABLED=true" >> "$GITHUB_ENV"
+          echo "MACOS_NOTARY_MODE=$NOTARY_MODE" >> "$GITHUB_ENV"
+          echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "Configured macOS signing identity: $IDENTITY (notarization mode: $NOTARY_MODE)"
+
+      - name: Build Tauri installer
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node prototype/tauri/build-release.cjs --target ${{ matrix.rust_target }}
+
+      - name: Sign, notarize, and verify macOS disk image
+        if: matrix.platform == 'mac'
+        shell: bash
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+
           for dmg in dist/figma-export-*-mac-*.dmg; do
             hdiutil verify "$dmg"
+
+            if [ "${MACOS_SIGNING_ENABLED:-false}" = "true" ]; then
+              codesign --force --timestamp --keychain "$SIGNING_KEYCHAIN_PATH" --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+              codesign --verify --verbose=2 "$dmg"
+
+              notary_args=(--wait --output-format json)
+              log_args=()
+              if [ "$MACOS_NOTARY_MODE" = "api-key" ]; then
+                notary_args+=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+                log_args=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+              else
+                notary_args+=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+                log_args=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+              fi
+
+              notary_out="$(xcrun notarytool submit "$dmg" "${notary_args[@]}")"
+              echo "$notary_out"
+              notary_status="$(printf '%s' "$notary_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); process.stdout.write(d.status || '');")"
+              notary_id="$(printf '%s' "$notary_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); process.stdout.write(d.id || '');")"
+              if [ "$notary_status" != "Accepted" ]; then
+                echo "::error::DMG notarization failed with status: ${notary_status:-unknown}"
+                if [ -n "$notary_id" ]; then
+                  xcrun notarytool log "$notary_id" "${log_args[@]}" || true
+                fi
+                exit 1
+              fi
+
+              xcrun stapler staple -v "$dmg"
+              xcrun stapler validate -v "$dmg"
+              spctl -a -vvv -t open --context context:primary-signature "$dmg"
+
+              mount_dir="$(mktemp -d "${RUNNER_TEMP}/verify-dmg.XXXXXX")"
+              cleanup_mount() {
+                hdiutil detach "$mount_dir" -quiet >/dev/null 2>&1 || hdiutil detach "$mount_dir" -force -quiet >/dev/null 2>&1 || true
+                rm -rf "$mount_dir"
+              }
+              trap cleanup_mount EXIT
+              hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_dir"
+              app_path="$(find "$mount_dir" -maxdepth 1 -name '*.app' -print -quit)"
+              if [ -z "$app_path" ]; then
+                echo "::error::No .app bundle found inside $dmg"
+                exit 1
+              fi
+              codesign --verify --deep --strict --verbose=2 "$app_path"
+              xcrun stapler validate -v "$app_path"
+              spctl -a -vvv -t exec "$app_path"
+              cleanup_mount
+              trap - EXIT
+            fi
           done
+
+      - name: Cleanup macOS signing credentials
+        if: always() && matrix.platform == 'mac'
+        shell: bash
+        run: |
+          if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ] && [ -f "$SIGNING_KEYCHAIN_PATH" ]; then
+            security delete-keychain "$SIGNING_KEYCHAIN_PATH" || true
+          fi
+          rm -f "${RUNNER_TEMP}/certificate.p12" "${RUNNER_TEMP}/DeveloperIDG2CA.cer" "${APPLE_API_KEY_PATH:-}" || true
 
       - name: Test Windows installer
         if: matrix.platform == 'win'

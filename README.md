@@ -68,14 +68,19 @@ npm run build:win
 
 ### GitHub Actions 自动发版
 
-在 **Actions → Build macOS & Windows Installers** 可手动触发测试构建；当推送与 `package.json` 及 `tauri.conf.json` 版本一致的标签（如 `v1.0.0`）时，工作流会自动构建双平台安装包、执行映像与静默安装自检，并将安装包与 `SHA256SUMS.txt` 发布至 GitHub Releases。
+在 **Actions → Build macOS & Windows Installers** 可手动触发测试构建；当推送与 `package.json` 及 `tauri.conf.json` 版本一致的标签（如 `v1.0.0`）时，工作流会自动构建双平台安装包、对 macOS `.app` 与 `.dmg` 执行 Developer ID 代码签名与 Apple 公证（Notarization）、执行映像与静默安装自检，并将安装包与 `SHA256SUMS.txt` 发布至 GitHub Releases。
+
+macOS 正式发版需要在仓库 **Settings → Secrets and variables → Actions** 配置：
+
+- 证书：`APPLE_CERTIFICATE`（`.p12` 的 Base64 字符串）、`APPLE_CERTIFICATE_PASSWORD`（`.p12` 导出密码）；可选 `APPLE_SIGNING_IDENTITY`（默认自动从证书识别 `Developer ID Application`）。
+- 公证凭据（二选一）：
+  - **App Store Connect API Key（推荐）**：`APPLE_API_KEY`、`APPLE_API_ISSUER`、`APPLE_API_KEY_P8`（`.p8` 原文或 Base64）。
+  - **Apple ID**：`APPLE_ID`、`APPLE_PASSWORD`（App 专用密码）、`APPLE_TEAM_ID`。
 
 ## 首次打开说明
 
-macOS 公开构建采用临时签名（ad hoc），尚未经过 Apple 公证；Windows 安装包未附加商业代码签名证书：
-
-- **macOS**：如提示无法验证开发者，可前往 **系统设置 → 隐私与安全性**，点击 **仍要打开**。
-- **Windows**：如出现 SmartScreen 提示，可点击 **更多信息 → 仍要运行**。
+- **macOS**：GitHub Releases 正式版已经过 Developer ID 签名与 Apple 公证，下载后可直接打开；若自行本地无证书构建，可在 **系统设置 → 隐私与安全性** 点击 **仍要打开**。
+- **Windows**：安装包暂未附加商业代码签名证书，如出现 SmartScreen 提示，可点击 **更多信息 → 仍要运行**。
 
 ## 许可证
 
