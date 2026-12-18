@@ -50,6 +50,7 @@
     activeImportId: null,
     importStats: null,
     collapsedImportGroups: new Set(),
+    stopRequested: false,
   };
 
   const el = {
@@ -675,6 +676,37 @@
     });
   }
 
+  function getWorkspaceScopedExportFiles() {
+    if (!state.scanResult) return [];
+    const wsF = state.activeWorkspaceFilter;
+    return state.scanResult.files.filter((f) => {
+      if (wsF === '__failed__') return f.backupStatus === 'failed';
+      if (wsF !== '__all__' && f.teamId !== wsF) return false;
+      return true;
+    });
+  }
+
+  function getSelectedVisibleExportKeys() {
+    return getFilteredExportFiles()
+      .filter((f) => state.selectedKeys.has(f.key))
+      .map((f) => f.key);
+  }
+
+  function getGroupScopedImportFiles() {
+    const gFilter = state.activeImportGroupFilter;
+    return state.importQueue.filter((item) => {
+      if (gFilter === '__failed__') return item.status === 'failed';
+      if (gFilter !== '__all__' && importGroup(item).key !== gFilter) return false;
+      return true;
+    });
+  }
+
+  function getSelectedVisibleImportIds() {
+    return getFilteredImportFiles()
+      .filter((item) => state.selectedImportIds.has(item.id))
+      .map((item) => item.id);
+  }
+
   function renderExportStatusBadge(file) {
     if (state.activeExportKey === file.key) {
       return '<span class="status-badge badge-running">导出中</span>';
@@ -734,15 +766,15 @@
     el.exportTableHead.classList.toggle('hidden', visibleList.length === 0);
     el.exportCenterFooter.classList.toggle(
       'hidden',
-      state.scanResult.files.length === 0 || (visibleList.length === 0 && state.selectedKeys.size === 0)
+      state.scanResult.files.length === 0 || visibleList.length === 0
     );
 
     el.exportMasterCb.checked = visibleList.length > 0 && visibleSelectedCount === visibleList.length;
     el.exportMasterCb.indeterminate =
       visibleSelectedCount > 0 && visibleSelectedCount < visibleList.length;
 
-    el.selectionSummary.textContent = `已选 ${state.selectedKeys.size} 个文件`;
-    el.btnClearOrSelectAll.textContent = state.selectedKeys.size > 0 ? '清除选择' : '全选';
+    el.selectionSummary.textContent = `已选 ${visibleSelectedCount} 个文件`;
+    el.btnClearOrSelectAll.textContent = visibleSelectedCount > 0 ? '清除选择' : '全选';
     el.expandBtnText.textContent = state.allExpanded ? '折叠全部' : '展开全部';
 
     if (visibleList.length === 0) {
@@ -893,15 +925,15 @@
     el.importTableHead.classList.toggle('hidden', visibleList.length === 0);
     el.importCenterFooter.classList.toggle(
       'hidden',
-      state.importQueue.length === 0 || (visibleList.length === 0 && state.selectedImportIds.size === 0)
+      state.importQueue.length === 0 || visibleList.length === 0
     );
 
     el.importMasterCb.checked = visibleList.length > 0 && visibleSelectedCount === visibleList.length;
     el.importMasterCb.indeterminate =
       visibleSelectedCount > 0 && visibleSelectedCount < visibleList.length;
 
-    el.importSelectionSummary.textContent = `已选 ${state.selectedImportIds.size} 个文件`;
-    el.btnImportClearOrSelectAll.textContent = state.selectedImportIds.size > 0 ? '清除选择' : '全选';
+    el.importSelectionSummary.textContent = `已选 ${visibleSelectedCount} 个文件`;
+    el.btnImportClearOrSelectAll.textContent = visibleSelectedCount > 0 ? '清除选择' : '全选';
 
     if (state.importQueue.length === 0) {
       el.importTreeContainer.innerHTML = `
@@ -1004,13 +1036,22 @@
     if (anyRunning) {
       const runningImport = state.isImporting;
       el.progressTitle.textContent = runningImport ? '导入进度' : '导出进度';
-      el.btnStopAction.textContent = runningImport ? '停止导入' : '停止导出';
+      el.btnStopAction.disabled = Boolean(state.stopRequested);
+      el.btnStopAction.textContent = state.stopRequested
+        ? '正在停止...'
+        : runningImport
+          ? '停止导入'
+          : '停止导出';
 
       const stats = runningImport ? state.importStats : state.exportStats;
       if (!stats) {
         el.progressPct.textContent = '0%';
         el.progressFill.style.width = '0%';
-        el.progressMeta.textContent = runningImport ? '正在准备导入...' : '正在准备导出...';
+        el.progressMeta.textContent = state.stopRequested
+          ? '正在安全停止当前任务...'
+          : runningImport
+            ? '正在准备导入...'
+            : '正在准备导出...';
         el.cntSucceeded.textContent = '0';
         el.cntSkipped.textContent = '0';
         el.cntFailed.textContent = '0';
@@ -1022,7 +1063,9 @@
         el.cntSkipped.textContent = stats.skipped || 0;
         el.cntFailed.textContent = stats.failed || 0;
 
-        if (stats.currentFile) {
+        if (state.stopRequested) {
+          el.progressMeta.textContent = '正在安全停止当前任务...';
+        } else if (stats.currentFile) {
           el.progressMeta.textContent = runningImport
             ? `正在导入 (${stats.currentFile.index}/${stats.total}): ${stats.currentFile.name}`
             : `正在导出 (${stats.currentFile.index}/${stats.total}): ${stats.currentFile.name}`;
@@ -1034,10 +1077,10 @@
     }
 
     if (!isImport) {
-      const selCount = state.selectedKeys.size;
-      const failedCount = state.scanResult
-        ? state.scanResult.files.filter((f) => f.backupStatus === 'failed').length
-        : 0;
+      const selCount = getSelectedVisibleExportKeys().length;
+      const failedCount = getWorkspaceScopedExportFiles().filter(
+        (f) => f.backupStatus === 'failed'
+      ).length;
 
       el.btnPrimaryAction.disabled = busy || selCount === 0;
       el.btnPrimaryAction.textContent = `导出 ${selCount} 个文件`;
@@ -1049,8 +1092,8 @@
         el.btnRetryAction.classList.add('hidden');
       }
     } else {
-      const selCount = state.selectedImportIds.size;
-      const failedCount = state.importQueue.filter((f) => f.status === 'failed').length;
+      const selCount = getSelectedVisibleImportIds().length;
+      const failedCount = getGroupScopedImportFiles().filter((f) => f.status === 'failed').length;
 
       el.btnPrimaryAction.disabled = busy || selCount === 0;
       el.btnPrimaryAction.textContent = `导入 ${selCount} 个文件`;
@@ -1311,15 +1354,19 @@
   });
 
   // 导出筛选与展开
-  el.searchInput.addEventListener('input', renderExportSection);
-  el.typeFilter.addEventListener('change', renderExportSection);
-  el.statusFilter.addEventListener('change', renderExportSection);
+  const onExportFilterChange = () => {
+    renderExportSection();
+    renderProgressAndCTA();
+  };
+  el.searchInput.addEventListener('input', onExportFilterChange);
+  el.typeFilter.addEventListener('change', onExportFilterChange);
+  el.statusFilter.addEventListener('change', onExportFilterChange);
 
   el.btnResetExportFilters.addEventListener('click', () => {
     el.typeFilter.value = 'all';
     el.statusFilter.value = 'all';
     closeAllPopovers();
-    renderExportSection();
+    onExportFilterChange();
   });
 
   el.btnToggleExpand.addEventListener('click', () => {
@@ -1350,10 +1397,12 @@
 
   el.btnClearOrSelectAll.addEventListener('click', () => {
     if (!state.scanResult) return;
-    if (state.selectedKeys.size > 0) {
-      state.selectedKeys.clear();
+    const visible = getFilteredExportFiles();
+    const visibleSelected = visible.filter((f) => state.selectedKeys.has(f.key));
+    if (visibleSelected.length > 0) {
+      for (const f of visible) state.selectedKeys.delete(f.key);
     } else {
-      for (const f of getFilteredExportFiles()) state.selectedKeys.add(f.key);
+      for (const f of visible) state.selectedKeys.add(f.key);
     }
     renderAll();
   });
@@ -1480,15 +1529,19 @@
 
   if (bridge.onDroppedPaths) bridge.onDroppedPaths(addDroppedPaths);
 
-  el.importSearchInput.addEventListener('input', renderImportSection);
-  el.importExtFilter.addEventListener('change', renderImportSection);
-  el.importStatusFilter.addEventListener('change', renderImportSection);
+  const onImportFilterChange = () => {
+    renderImportSection();
+    renderProgressAndCTA();
+  };
+  el.importSearchInput.addEventListener('input', onImportFilterChange);
+  el.importExtFilter.addEventListener('change', onImportFilterChange);
+  el.importStatusFilter.addEventListener('change', onImportFilterChange);
 
   el.btnResetImportFilters.addEventListener('click', () => {
     el.importExtFilter.value = 'all';
     el.importStatusFilter.value = 'all';
     closeAllPopovers();
-    renderImportSection();
+    onImportFilterChange();
   });
 
   el.importMasterCb.addEventListener('change', () => {
@@ -1502,10 +1555,12 @@
   });
 
   el.btnImportClearOrSelectAll.addEventListener('click', () => {
-    if (state.selectedImportIds.size > 0) {
-      state.selectedImportIds.clear();
+    const visible = getFilteredImportFiles();
+    const visibleSelected = visible.filter((item) => state.selectedImportIds.has(item.id));
+    if (visibleSelected.length > 0) {
+      for (const item of visible) state.selectedImportIds.delete(item.id);
     } else {
-      for (const item of getFilteredImportFiles()) state.selectedImportIds.add(item.id);
+      for (const item of visible) state.selectedImportIds.add(item.id);
     }
     renderAll();
   });
@@ -1703,33 +1758,37 @@
 
   el.btnPrimaryAction.addEventListener('click', () => {
     if (state.mode === 'export') {
-      const keys = Array.from(state.selectedKeys);
+      const keys = getSelectedVisibleExportKeys();
       if (keys.length > 0) startExport(keys);
     } else {
-      const ids = Array.from(state.selectedImportIds);
+      const ids = getSelectedVisibleImportIds();
       if (ids.length > 0) startImport(ids);
     }
   });
 
   el.btnStopAction.addEventListener('click', async () => {
+    if (state.stopRequested) return;
+    state.stopRequested = true;
+    renderProgressAndCTA();
     try {
-      el.btnStopAction.disabled = true;
       if (state.isExporting) await bridge.stopExport();
       if (state.isImporting) await bridge.stopImport();
-    } finally {
-      el.btnStopAction.disabled = false;
+    } catch (err) {
+      state.stopRequested = false;
+      renderProgressAndCTA();
+      alert(`停止任务失败: ${cleanError(err)}`);
     }
   });
 
   el.btnRetryAction.addEventListener('click', () => {
     if (state.mode === 'export') {
       if (!state.scanResult) return;
-      const failedKeys = state.scanResult.files
+      const failedKeys = getWorkspaceScopedExportFiles()
         .filter((f) => f.backupStatus === 'failed')
         .map((f) => f.key);
       if (failedKeys.length > 0) startExport(failedKeys, false);
     } else {
-      const failedIds = state.importQueue
+      const failedIds = getGroupScopedImportFiles()
         .filter((f) => f.status === 'failed')
         .map((f) => f.id);
       if (failedIds.length > 0) startImport(failedIds, false);
@@ -1761,6 +1820,7 @@
 
     if (p.type === 'export_start') {
       state.isExporting = true;
+      state.stopRequested = false;
     } else if (p.type === 'file_start') {
       state.activeExportKey = p.fileKey;
     } else if (p.type === 'file_done') {
@@ -1779,6 +1839,7 @@
       }
     } else if (p.type === 'export_finish') {
       state.isExporting = false;
+      state.stopRequested = false;
       state.activeExportKey = null;
       setStatusBar(
         p.stats && p.stats.failed > 0 ? 'warn' : 'ok',
@@ -1793,6 +1854,7 @@
 
     if (p.type === 'import_start') {
       state.isImporting = true;
+      state.stopRequested = false;
     } else if (p.type === 'file_start') {
       state.activeImportId = p.fileId;
     } else if (p.type === 'file_done') {
@@ -1805,6 +1867,7 @@
       }
     } else if (p.type === 'import_finish') {
       state.isImporting = false;
+      state.stopRequested = false;
       state.activeImportId = null;
       setStatusBar(
         p.stats && p.stats.failed > 0 ? 'warn' : 'ok',

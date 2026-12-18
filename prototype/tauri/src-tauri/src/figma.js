@@ -69,18 +69,30 @@ async function figmaAction(action, args) {
     }
   }
 
-  async function checkAuth() {
-    if (/^\/(?:login|signup|oauth|sso|password)(?:\/|$)/i.test(location.pathname)) {
+  async function checkAuth(options = {}) {
+    const onAuthRoute = /^\/(?:login|signup|oauth|sso|password)(?:\/|$)/i.test(location.pathname);
+    if (onAuthRoute && !options?.allowAuthRoute) {
       return { authenticated: false, user: null };
     }
     const pageUser = window.INITIAL_OPTIONS?.user_data || window.INITIAL_OPTIONS?.initial_state?.user;
 
-    const sessionRes = await figmaFetch('/api/session/state', { userId: pageUser?.id, timeoutMs: 12000 });
-    if (sessionRes.ok && sessionRes.data?.meta?.user) {
+    const sessionRes = await figmaFetch('/api/session/state', {
+      userId: pageUser?.id,
+      timeoutMs: onAuthRoute ? 4000 : 12000,
+    });
+    if (
+      sessionRes.ok &&
+      sessionRes.data?.meta?.user &&
+      !sessionRes.data?.meta?.two_factor_required
+    ) {
       const user = formatUser(sessionRes.data.meta.user);
-      if (user) {
+      if (user && (!onAuthRoute || (user.id && user.id !== 'current'))) {
         return { authenticated: true, user, sessionMeta: sessionRes.data.meta };
       }
+    }
+
+    if (onAuthRoute) {
+      return { authenticated: false, user: null };
     }
 
     const stateRes = await figmaFetch('/api/user/state?redact=org_billing_data', {
@@ -634,7 +646,7 @@ async function figmaAction(action, args) {
 
   switch (action) {
     case 'auth':
-      return checkAuth();
+      return checkAuth(args);
     case 'request':
       return figmaFetch(args?.path || '', {
         method: args?.method || 'GET',

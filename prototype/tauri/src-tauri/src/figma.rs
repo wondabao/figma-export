@@ -4,7 +4,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex as SyncMutex,
     },
     time::Duration,
@@ -48,6 +48,21 @@ struct WorkState {
 pub struct FigmaBrowser {
     work: Mutex<WorkState>,
     download: Arc<SyncMutex<Option<ActiveDownload>>>,
+    cancelled: AtomicBool,
+}
+
+impl FigmaBrowser {
+    fn reset_cancel(&self) {
+        self.cancelled.store(false, Ordering::SeqCst);
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
 }
 
 fn display_error(error: impl std::fmt::Display) -> String {
@@ -183,7 +198,11 @@ async fn call<T: DeserializeOwned>(
     }
 }
 
-async fn wait_for_document_ready(view: &WebviewWindow, limit: Duration) -> Result<String, String> {
+async fn wait_for_document_ready_opts(
+    view: &WebviewWindow,
+    limit: Duration,
+    ignore_login_until: Option<Instant>,
+) -> Result<String, String> {
     let script = format!(
         r#"(() => {{
       if (location.origin !== '{FIGMA_ORIGIN}') return 'external';
@@ -198,7 +217,11 @@ async fn wait_for_document_ready(view: &WebviewWindow, limit: Duration) -> Resul
         if let Ok(val) = evaluate(view, script.clone()).await {
             match val.as_str() {
                 Some("ready") => return Ok("ready".into()),
-                Some("login") => return Ok("login".into()),
+                Some("login") => {
+                    if ignore_login_until.is_none_or(|until| Instant::now() >= until) {
+                        return Ok("login".into());
+                    }
+                }
                 _ => {}
             }
         }
@@ -207,11 +230,16 @@ async fn wait_for_document_ready(view: &WebviewWindow, limit: Duration) -> Resul
     Ok("timeout".into())
 }
 
+async fn wait_for_document_ready(view: &WebviewWindow, limit: Duration) -> Result<String, String> {
+    wait_for_document_ready_opts(view, limit, None).await
+}
+
 async fn ensure_figma_api_page(
     view: &WebviewWindow,
     work: &mut WorkState,
     just_created: bool,
 ) -> Result<(), String> {
+    let mut ignore_login_until = None;
     if !just_created {
         let needs_nav = match view.url() {
             Ok(url) => !is_figma_origin(&url) || is_auth_flow_route(url.path()),
@@ -220,10 +248,12 @@ async fn ensure_figma_api_page(
 
         if needs_nav {
             navigate(view, "/files/recents-and-sharing")?;
+            ignore_login_until = Some(Instant::now() + Duration::from_secs(5));
         }
     }
 
-    let state = wait_for_document_ready(view, Duration::from_secs(20)).await?;
+    let state =
+        wait_for_document_ready_opts(view, Duration::from_secs(20), ignore_login_until).await?;
     if state == "login" {
         return Err("尚未登录 Figma，请先点击右上角「登录 Figma」完成登录".into());
     }
@@ -244,15 +274,18 @@ async fn open_file_browser(
     work: &mut WorkState,
     just_created: bool,
 ) -> Result<Url, String> {
+    let mut ignore_login_until = None;
     if !just_created {
         let on_files = view
             .url()
             .is_ok_and(|u| is_figma_origin(&u) && matches_route(u.path(), FILES_PATH));
         if !on_files {
             navigate(view, "/files/recents-and-sharing")?;
+            ignore_login_until = Some(Instant::now() + Duration::from_secs(5));
         }
     }
-    let state = wait_for_document_ready(view, Duration::from_secs(25)).await?;
+    let state =
+        wait_for_document_ready_opts(view, Duration::from_secs(25), ignore_login_until).await?;
     if state == "login" {
         return Err("尚未登录 Figma，请先完成登录".into());
     }
@@ -484,6 +517,9 @@ impl FigmaBrowser {
     async fn wait_for_download(&self, timeout_sec: u64) -> Result<Option<String>, String> {
         let end = Instant::now() + Duration::from_secs(timeout_sec);
         loop {
+            if self.is_cancelled() {
+                return Err("USER_STOPPED".into());
+            }
             let (started, outcome, suggested_ext) = {
                 let state = self.download.lock().map_err(display_error)?;
                 let active = state.as_ref().ok_or("下载状态已重置。")?;
@@ -523,6 +559,26 @@ impl FigmaBrowser {
                     }
                     navigate(&view, FILES_PATH)?;
                 } else if is_auth_flow_route(url.path()) {
+                    if visible {
+                        if let Ok(mut auth) = call::<Value>(
+                            &view,
+                            "auth",
+                            json!({ "allowAuthRoute": true }),
+                            Duration::from_secs(5),
+                        )
+                        .await
+                        {
+                            if auth["authenticated"].as_bool() == Some(true) {
+                                if let Some(obj) = auth.as_object_mut() {
+                                    obj.insert(
+                                        "windowVisible".into(),
+                                        Value::Bool(view.is_visible().unwrap_or(false)),
+                                    );
+                                }
+                                return Ok(auth);
+                            }
+                        }
+                    }
                     return Ok(json!({
                         "authenticated": false,
                         "user": null,
@@ -622,7 +678,11 @@ impl FigmaBrowser {
     }
 
     async fn handle_create_starter_team(&self, app: &AppHandle, args: Value) -> Result<Value, String> {
+        self.reset_cancel();
         let mut work = self.work.lock().await;
+        if self.is_cancelled() {
+            return Err("USER_STOPPED".into());
+        }
         let name = args["name"]
             .as_str()
             .map(str::trim)
@@ -647,7 +707,13 @@ impl FigmaBrowser {
             let mut selected_starter_at = None;
             let mut step = String::from("start");
             while Instant::now() < deadline {
+                if self.is_cancelled() {
+                    return Err("USER_STOPPED".to_owned());
+                }
                 sleep(Duration::from_millis(380)).await;
+                if self.is_cancelled() {
+                    return Err("USER_STOPPED".to_owned());
+                }
                 let Ok(url) = view.url() else { continue };
                 if !is_figma_origin(&url) || is_auth_flow_route(url.path()) {
                     return Err("Figma 建立团队需要重新登录。".to_owned());
@@ -688,7 +754,11 @@ impl FigmaBrowser {
     }
 
     async fn handle_download(&self, app: &AppHandle, args: Value) -> Result<Value, String> {
+        self.reset_cancel();
         let work = self.work.lock().await;
+        if self.is_cancelled() {
+            return Err("USER_STOPPED".into());
+        }
         let editor_url_str = args["editorUrl"].as_str().ok_or("缺少文件编辑器链接。")?;
         let target_str = args["targetPath"].as_str().ok_or("缺少本地保存路径。")?;
         let target_path = PathBuf::from(target_str);
@@ -727,7 +797,19 @@ impl FigmaBrowser {
         let ready_deadline = Instant::now() + Duration::from_secs(60);
         let mut editor_ready = false;
         while Instant::now() < ready_deadline {
+            if self.is_cancelled() {
+                if !silent {
+                    let _ = view.hide();
+                }
+                return Err("USER_STOPPED".into());
+            }
             sleep(Duration::from_millis(650)).await;
+            if self.is_cancelled() {
+                if !silent {
+                    let _ = view.hide();
+                }
+                return Err("USER_STOPPED".into());
+            }
             let Ok(state) =
                 call::<Value>(&view, "editorState", Value::Null, Duration::from_secs(8)).await
             else {
@@ -834,7 +916,11 @@ impl FigmaBrowser {
     }
 
     async fn handle_upload(&self, app: &AppHandle, args: Value) -> Result<Value, String> {
+        self.reset_cancel();
         let mut work = self.work.lock().await;
+        if self.is_cancelled() {
+            return Err("USER_STOPPED".into());
+        }
         let local_str = args["localPath"].as_str().ok_or("缺少待导入文件路径。")?;
         let local_path = PathBuf::from(local_str);
         if !local_path.is_absolute() || !local_path.is_file() {
@@ -902,6 +988,12 @@ impl FigmaBrowser {
         let ready_deadline = Instant::now() + Duration::from_secs(35);
         let mut browser_ready = false;
         while Instant::now() < ready_deadline {
+            if self.is_cancelled() {
+                if !silent {
+                    let _ = view.hide();
+                }
+                return Err("USER_STOPPED".into());
+            }
             if let Ok(bs) =
                 call::<Value>(&view, "browserState", Value::Null, Duration::from_secs(6)).await
             {
@@ -936,6 +1028,9 @@ impl FigmaBrowser {
             let mut read_total = 0u64;
 
             loop {
+                if self.is_cancelled() {
+                    return Err("USER_STOPPED".into());
+                }
                 let n = file.read(&mut buf).map_err(display_error)?;
                 if n == 0 {
                     break;
@@ -975,7 +1070,19 @@ impl FigmaBrowser {
         let mut saw_importing = false;
 
         while Instant::now() < deadline {
+            if self.is_cancelled() {
+                if !silent {
+                    let _ = view.hide();
+                }
+                return Err("USER_STOPPED".into());
+            }
             sleep(Duration::from_millis(1000)).await;
+            if self.is_cancelled() {
+                if !silent {
+                    let _ = view.hide();
+                }
+                return Err("USER_STOPPED".into());
+            }
 
             // 1. 检查是否自动跳转进了新导入的文件编辑器页
             if let Ok(cur_url) = view.url() {
@@ -1091,6 +1198,10 @@ pub async fn figma_browser(
     super::local_window(&window)?;
     let app = window.app_handle();
     match action.as_str() {
+        "cancel" => {
+            state.cancel();
+            Ok(json!({ "ok": true }))
+        }
         "hide_login" => {
             if let Some(view) = app.get_webview_window("figma") {
                 let _ = view.hide();

@@ -369,6 +369,7 @@ function createAppController({
 
     registerHandler('export:stop', async () => {
       exporter.requestStop();
+      await browserManager.cancelActiveOperations?.();
       return { ok: true };
     });
 
@@ -509,6 +510,7 @@ function createAppController({
 
     registerHandler('import:stop', async () => {
       importer.requestStop();
+      await browserManager.cancelActiveOperations?.();
       return { ok: true };
     });
   }

@@ -164,7 +164,7 @@ class SystemFigmaBrowser {
       } finally {
         this.loginPending = false;
       }
-    }, 1500);
+    }, 1000);
 
     return current;
   }
@@ -175,6 +175,10 @@ class SystemFigmaBrowser {
     this.user = null;
     this.onLog('info', '已退出当前 Figma 账号并清除本地登录缓存');
     this.onAuthUpdate({ authenticated: false, user: null });
+  }
+
+  cancelActiveOperations() {
+    return nativeBrowser('cancel').catch(() => {});
   }
 
   closeWindows() {

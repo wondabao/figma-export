@@ -12,8 +12,10 @@ function responseList(data, ...keys) {
 }
 
 function describeFailure(response) {
+  if (!response) return '未请求';
   if (response.ok) return '响应结构无法识别';
-  return response.status ? `HTTP ${response.status}` : '请求失败';
+  if (response.status) return `HTTP ${response.status}`;
+  return response.error ? `请求失败 (${response.error})` : '请求失败';
 }
 
 class FigmaScanner {
@@ -155,20 +157,30 @@ class FigmaScanner {
     };
 
     const session = auth.sessionMeta;
-    if (Array.isArray(session?.teams)) session.teams.forEach((team) => addTeam(team));
+    const sessionTeams = Array.isArray(session?.teams) ? session.teams : null;
+    if (sessionTeams) sessionTeams.forEach((team) => addTeam(team));
     if (Array.isArray(session?.orgs)) session.orgs.forEach(addOrg);
 
-    // Figma 的文件浏览器单独请求当前账号的 plans 和团队成员关系。
+    // Figma 的文件浏览器单独请求当前账号的 plans 和团队成员关系（若刚完成登录跳转被中断则重试一次）。
+    const fetchWithTransientRetry = async (apiPath) => {
+      let res = await this.browser.fetchFigmaJson(apiPath);
+      if (!res?.ok && (!res?.status || res.status === 0)) {
+        await sleep(700);
+        res = await this.browser.fetchFigmaJson(apiPath);
+      }
+      return res;
+    };
+
     const userId = auth.user.id;
     const [plans, memberships] = await Promise.all([
-      this.browser.fetchFigmaJson('/api/user/plans'),
+      fetchWithTransientRetry('/api/user/plans'),
       userId && userId !== 'current'
-        ? this.browser.fetchFigmaJson(`/api/user/${encodeURIComponent(userId)}/teams`)
+        ? fetchWithTransientRetry(`/api/user/${encodeURIComponent(userId)}/teams`)
         : null,
     ]);
-    const planTeams = plans.ok ? responseList(plans.data, 'teams') : null;
-    const planOrgs = plans.ok ? responseList(plans.data, 'orgs') : null;
-    const planRecords = plans.ok ? responseList(plans.data, 'plans') : null;
+    const planTeams = plans?.ok ? responseList(plans.data, 'teams') : null;
+    const planOrgs = plans?.ok ? responseList(plans.data, 'orgs') : null;
+    const planRecords = plans?.ok ? responseList(plans.data, 'plans') : null;
     if (!planTeams && !planOrgs && !planRecords) {
       this.onLog('warn', `无法读取当前账号的方案列表（${describeFailure(plans)}）`);
     }
@@ -185,8 +197,10 @@ class FigmaScanner {
       this.onLog('warn', `无法读取当前账号的团队列表（${describeFailure(memberships)}）`);
     }
     for (const team of memberTeams || []) addTeam(team);
-    if (requireComplete && !planTeams && !planRecords && !memberTeams) {
-      throw new Error('无法确认当前账号的团队列表，请刷新团队后重试');
+    if (requireComplete && !sessionTeams && !planTeams && !planRecords && !memberTeams) {
+      throw new Error(
+        `无法确认当前账号的团队列表（plans: ${describeFailure(plans)}, teams: ${describeFailure(memberships)}），请刷新团队后重试`
+      );
     }
 
     for (const org of orgs.values()) {
